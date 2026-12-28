@@ -21,6 +21,11 @@ let styleCtx = null
 // Latest applied settings — merged with partial updates so the caller can
 // change one field without having to resend the others.
 let currentSettings = { fontScale: 100, outlineScale: 100, timeOffset: 0 }
+// Resolves when the worker is loaded; null until the first track is requested.
+let libassReady = null
+// Track the user wants right now, null when subs are off. Loading is async, so
+// it tells whether the track is still wanted once it arrives.
+let currentSubUrl = null
 
 const getMemoryLimits = async () => {
     // libassMemoryLimit: libass bitmap cache in MB (libass default: 500).
@@ -150,6 +155,36 @@ const applyStyleOverrides = async (subContent, fontScale, outlineScale) => {
 }
 
 /**
+ * Create the worker with its first track
+ * @param {HTMLVideoElement} video
+ * @param {String} subContent
+ * @param {Number} timeOffset
+ * @returns {Promise<void>}
+ */
+const initLibass = async (video, subContent, timeOffset) => {
+    const { libassMemoryLimit, libassGlyphLimit, renderCacheBytes } = await getMemoryLimits()
+    const fonts = await getFonts()
+    libassObj = new LibAss()
+    await libassObj.load({
+        video,
+        subContent,
+        fonts: fonts.data,
+        fallbackFont: fonts.defaultFont,
+        timeOffset,
+        libassMemoryLimit,
+        libassGlyphLimit,
+        maxCacheBytes: renderCacheBytes,
+        workerUrl: LibassWorker.href,
+        legacyWasmUrl: LibassWorkerWasm.href,
+    })
+
+    fonts.data = null
+    fonts.names = null
+    fonts.promise = null
+    fonts.ready = false
+}
+
+/**
  * create or reuse sub worker
  * @param {HTMLVideoElement} video
  * @param {String} subUrl
@@ -159,6 +194,7 @@ const applyStyleOverrides = async (subContent, fontScale, outlineScale) => {
  * @param {Number} [settings.timeOffset] Seconds; positive advances, negative delays.
  */
 export const createSubLocalWorker = async (video, subUrl, settings) => {
+    currentSubUrl = subUrl
     currentSettings = {
         fontScale: (settings && settings.fontScale) || 100,
         outlineScale: (settings && settings.outlineScale) || 100,
@@ -169,35 +205,41 @@ export const createSubLocalWorker = async (video, subUrl, settings) => {
     const decoder = new window.TextDecoder('utf-8', { fatal: false })
     const subContent = decoder.decode(new Uint8Array(await subRes.arrayBuffer()))
 
-    if (libassObj) {
-        await libassObj.setNewContext({ video, subContent })
-        libassObj.timeOffset = timeOffset
-    } else {
-        const { libassMemoryLimit, libassGlyphLimit, renderCacheBytes } = await getMemoryLimits()
-        const fonts = await getFonts()
-        libassObj = new LibAss()
-        await libassObj.load({
-            video,
-            subContent,
-            fonts: fonts.data,
-            fallbackFont: fonts.defaultFont,
-            timeOffset,
-            libassMemoryLimit,
-            libassGlyphLimit,
-            maxCacheBytes: renderCacheBytes,
-            workerUrl: LibassWorker.href,
-            legacyWasmUrl: LibassWorkerWasm.href,
-        })
-
-        fonts.data = null
-        fonts.names = null
-        fonts.promise = null
-        fonts.ready = false
+    if (currentSubUrl === subUrl) {
+        if (libassReady) {
+            await libassReady
+            await libassObj.setNewContext({ video, subContent })
+            libassObj.timeOffset = timeOffset
+            if (currentSubUrl === null) {  // turned off while changing the track
+                await libassObj.removeTrack()
+            }
+        } else {
+            libassReady = initLibass(video, subContent, timeOffset)
+            await libassReady
+        }
     }
 
-    await applyStyleOverrides(subContent, fontScale, outlineScale)
-    // Warm the cache so playback starts with the first cacheable subs ready.
-    await libassObj.awaitNextCacheableEvents(video.currentTime || 0)
+    if (currentSubUrl === subUrl) {
+        await applyStyleOverrides(subContent, fontScale, outlineScale)
+        // Warm the cache so playback starts with the first cacheable subs ready.
+        await libassObj.awaitNextCacheableEvents(video.currentTime || 0)
+    }
+}
+
+/**
+ * Remove the current track and clear the screen, keeping the worker alive so
+ * it can be reused. No-op when hardsub / not loaded.
+ * @returns {Promise<void>}
+ */
+export const clearSubLocalTrack = async () => {
+    currentSubUrl = null
+    styleCtx = null
+    if (libassReady) {
+        await libassReady
+        if (currentSubUrl === null) {
+            await libassObj.removeTrack()
+        }
+    }
 }
 
 /**
@@ -246,6 +288,8 @@ export const destroySubLocalWorker = async () => {
         await libassObj.destroy()
         libassObj = null
     }
+    libassReady = null
+    currentSubUrl = null
     styleCtx = null
     currentSettings = { fontScale: 100, outlineScale: 100, timeOffset: 0 }
 }

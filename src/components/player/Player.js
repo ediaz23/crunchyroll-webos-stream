@@ -5,7 +5,7 @@ import VideoPlayer, { MediaControls } from '@enact/moonstone/VideoPlayer'
 import Button from '@enact/moonstone/Button'
 import IconButton from '@enact/moonstone/IconButton'
 import Spotlight from '@enact/spotlight'
-import { useRecoilValue, useRecoilState } from 'recoil'
+import { useRecoilState } from 'recoil'
 import { CrunchyrollError } from 'crunchyroll-js-api'
 
 import AudioSelect from './AudioSelect'
@@ -21,7 +21,7 @@ import * as fetchUtils from '../../hooks/customFetch'
 import { $L } from '../../hooks/language'
 import { usePreviewWorker } from '../../hooks/previewWorker'
 import { useNavigate } from '../../hooks/navigate'
-import { createSubLocalWorker, waitForSubsReady } from '../../hooks/subtitleLocal'
+import { createSubLocalWorker, clearSubLocalTrack, waitForSubsReady } from '../../hooks/subtitleLocal'
 import logger from '../../logger'
 import api from '../../api'
 import emptyVideo from '../../../assets/empty.mp4'
@@ -692,7 +692,7 @@ const Player = ({ ...rest }) => {
     /** @type {Function} */
     const getLang = useGetLanguage()
     /** @type {import('crunchyroll-js-api').Types.Profile}*/
-    const profile = useRecoilValue(currentProfileState)
+    const [profile, setProfile] = useRecoilState(currentProfileState)
     /** @type {[Object, Function]} */
     const [playContent, setPlayContent] = useRecoilState(playContentState)
     /** @type {Object} */
@@ -752,17 +752,30 @@ const Player = ({ ...rest }) => {
     const lastTokenRef = useRef(null)
     const appConfigRef = useRef(api.config.getAppConfig())
 
+    /** @type {{current: Object}} language fields chosen by the user in this player */
+    const profileChangesRef = useRef({})
+
+    /** @type {Function} save language in the account, a failure must not stop the video */
+    const saveProfileLang = useCallback((field, value) => {
+        if (!_PLAY_TEST_) {
+            profileChangesRef.current = { ...profileChangesRef.current, [field]: value }
+            api.account.updateProfile(profile.profile_id, { [field]: value }).catch(logger.error)
+        }
+    }, [profile])
+
     /** @type {Function} */
     const selectAudio = useCallback((select) => {
         setAudio(audios[select])
         langConfigRef.current.audio = audios[select].audio_locale
-    }, [setAudio, audios])
+        saveProfileLang('preferred_content_audio_language', audios[select].audio_locale)
+    }, [setAudio, audios, saveProfileLang])
 
     /** @type {Function} */
     const selectSubtitle = useCallback((select) => {
         setSubtitle(stream.subtitles[select])
         langConfigRef.current.subtitle = stream.subtitles[select].locale
-    }, [stream, setSubtitle])
+        saveProfileLang('preferred_content_subtitle_language', stream.subtitles[select].locale)
+    }, [stream, setSubtitle, saveProfileLang])
 
     /** @type {Function} */
     const onScrub = useCallback(({ proportion }) => {
@@ -988,11 +1001,30 @@ const Player = ({ ...rest }) => {
         return () => setSubtitle(null)
     }, [profile, stream, setSubtitle])
 
+    useEffect(() => {  // update profile on exit, doing it while playing would reload the stream
+        return () => {
+            const changes = profileChangesRef.current
+            if (Object.keys(changes).length > 0) {
+                setProfile(p => p && { ...p, ...changes })
+            }
+        }
+    }, [setProfile])
+
+    useEffect(() => {  // the sub worker is reused, so its last track must be removed
+        if (subtitle && subtitle.locale === 'off') {
+            clearSubLocalTrack().catch(logger.error)
+        }
+    }, [subtitle])
+
     useEffect(() => {
-        if (!loading) {
+        let cancelled = false
+        // playerRef is null while the player is being recreated, this runs again when it is ready
+        if (!loading && playerRef.current) {
             const playVideo = () => {
-                playerRef.current.play()
-                setIsPaused(false)
+                if (!cancelled && playerRef.current) {
+                    playerRef.current.play()
+                    setIsPaused(false)
+                }
             }
             if (subtitle && subtitle.locale !== 'off' && appConfigRef.current.subtitle !== 'hardsub') {
                 const video = document.querySelector('video')
@@ -1002,11 +1034,18 @@ const Player = ({ ...rest }) => {
                     fontScale: appConfigRef.current.subtitleFontScale,
                     outlineScale: appConfigRef.current.subtitleOutlineScale,
                     timeOffset: appConfigRef.current.subtitleTimeOffset,
-                }).then(playVideo).catch(handleCrunchyError)
+                }).then(playVideo).catch(err => {
+                    if (cancelled) {  // the user already changed the subtitle
+                        logger.error(err)
+                    } else {
+                        handleCrunchyError(err)
+                    }
+                })
             } else {
                 playVideo()
             }
         }
+        return () => { cancelled = true }
     }, [loading, appConfigRef, subtitle, handleCrunchyError])
 
     useEffect(() => {  // pause across seek so libass can warm the cache first (softsub only)
