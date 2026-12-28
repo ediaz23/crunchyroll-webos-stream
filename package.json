@@ -102,15 +102,11 @@
         "@types/react": "^18.2.0",
         "@types/uuid": "^10.0.0",
         "@types/webostvjs": "^1.2.6",
-        "caniuse-lite": "^1.0.30001806",
         "del": "^8.0.1",
         "eslint-config-enact": "5.0.2",
         "gulp": "^5.0.1",
         "gulp-shell": "^0.8.0",
         "i18next-scanner": "^4.6.0",
         "react-error-overlay": "^6.1.0"
-    },
-    "overrides": {
-        "caniuse-lite": "^1.0.30001806"
     }
 }
