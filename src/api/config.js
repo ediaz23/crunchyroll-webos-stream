@@ -43,6 +43,9 @@ export const setUserAgent = (newUserAgent) => {
     )
 }
 
+/** @returns {String} */
+export const getUserAgent = () => crunchUtils.getUserAgent()
+
 /**
  * Return if it is new installation
  * @return {Promise<Boolean>}
