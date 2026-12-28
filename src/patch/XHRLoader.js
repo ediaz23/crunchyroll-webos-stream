@@ -2,6 +2,7 @@
 import * as fetchUtils from '../hooks/customFetch'
 import { default as FakeXMLHttpRequestBase } from 'fake-xml-http-request'
 import logger from '../logger'
+import api from '../api'
 
 /** @type {{dashjs: import('dashjs')}*/
 const { dashjs } = window
@@ -75,6 +76,11 @@ class FakeXMLHttpRequest extends FakeXMLHttpRequestBase {
         if (directHost) {
             this._sendDirect(directHost)
         } else {
+            // without it the service sends node-fetch's own, and Cloudflare rejects the manifest
+            this.reqConfig.headers = {
+                ...this.reqConfig.headers,
+                'User-Agent': api.config.getUserAgent(),
+            }
             fetchUtils.makeRequest({
                 config: this.reqConfig,
                 onSuccess: this._onSuccess.bind(this),
